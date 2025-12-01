@@ -12,113 +12,52 @@ struct CasaGlowApp: App {
     }
 }
 
-struct LightUIState: Equatable {
-    var state: String? = nil
-    var name: String? = nil
-    var brightnessPercent: Int? = nil
-
-    // NEW: capability flag
-    var supportsBrightness: Bool = true
-
-    var color: Color = Color(red: 1.0, green: 0.78, blue: 0.0)
-
-    var colorTemperatureMired: Int? = nil
-    var minMired: Int = 153
-    var maxMired: Int = 500
-    var tempFraction: Double = 0.5
-}
-
 struct HomeAssistantTestView: View {
-    @State private var statusMessage = "Not tested yet"
+    @StateObject private var vm: HomeAssistantViewModel
+    @Namespace private var gridNamespace
 
-    @State private var lights: [String: LightUIState] = [:]
-    @State private var activeEntityId: String = "light.signe_gradient_floor_1"
+    init() {
+        let api = HomeAssistantAPI(
+            baseURLString: CasaSecrets.haBaseURLString,
+            token: CasaSecrets.haToken
+        )
 
-    @State private var isWorking = false
-    @State private var isShowingDetail = false
-    @State private var isShowingColorBrowser = false
-    @State private var isColorButtonVisible = false
-    @State private var colorSheetOffset: CGFloat = 0.0
-    @Namespace private var tileNamespace
-    @State private var isDraggingBrightness = false
-    @State private var dragStartBrightness: Int = 100
-    @State private var visualBrightnessFraction: Double = 1.0
-    @State private var brightnessOvershoot: CGFloat = 0.0
-    @State private var showOverviewTileText: Bool = true
-    @State private var hasAnimatedEntrance: Bool = false
-    @State private var isOverviewVisible: Bool = false
-    @State private var isShowingReorder = false
+        let lightConfigs: [LightConfig] = [
+            LightConfig(
+                id: "light.signe_gradient_floor_1",
+                fallbackName: "Corner Floor Lamp",
+                usesWorkingFlag: true
+            ),
+            LightConfig(
+                id: "light.mushroom",
+                fallbackName: "Mushroom",
+                usesWorkingFlag: false
+            ),
+            LightConfig(
+                id: "light.donut_socket_1",
+                fallbackName: "Donut Light",
+                usesWorkingFlag: false
+            )
+        ]
 
-    @State private var draggingLightId: String? = nil
-    @State private var isEditingOverview: Bool = false
+        _vm = StateObject(
+            wrappedValue: HomeAssistantViewModel(
+                initialActiveEntityId: "light.signe_gradient_floor_1",
+                configs: lightConfigs,
+                api: api
+            )
+        )
+    }
 
-    // Adaptive Lighting state per light entity
-    @State private var adaptiveLightingEnabled: [String: Bool] = [:]
-    // Maps group/light entities to the lights they contain (for Adaptive Lighting)
-    @State private var adaptiveLightingGroupMembers: [String: [String]] = [:]
-
-    // Animation for tiles, per entity
-    @State private var tileCircleScale: [String: CGFloat] = [:]
-    @State private var tileGlowOpacity: [String: Double] = [:]
-    @State private var tileGlowScale: [String: CGFloat] = [:]
-    @State private var jiggleAmount: Double = 0
-
-    // Tile ordering state for edit mode
-    @State private var lightOrder: [String] = []
-    @State private var tileFrames: [String: CGRect] = [:]
-
-    // Overview edit mode state (top-right Liquid Glass button)
-    @State private var largeTiles = Set<String>()
-    @State private var tileShowingResize: String? = nil
-
-    // Throttle and tracking
-    @State private var lastSentBrightnessPct: Int? = nil
-    @State private var lastBrightnessSendTime: Date = .distantPast
-    @State private var lastLocalBrightnessChangeTime: Date = .distantPast
-    @State private var ignoreRemoteBrightnessUntil: Date = .distantPast
-    @State private var lastSentColor: Color? = nil
-    @State private var lastColorSendTime: Date = .distantPast
-    @State private var colorDebounceTask: Task<Void, Never>? = nil
-
-    // For optimistic on/off: ignore stale HA echoes for each entity
-    @State private var ignoreRemoteStateUntil: [String: Date] = [:]
-
-    @State private var lastSentColorTemp: Int? = nil
-    @State private var lastColorTempSendTime: Date = .distantPast
-
-    @StateObject private var wsClient: HAWebSocketClient
-
+   
+    private let wsClient = HAWebSocketClient()
     private let haBaseURLString = CasaSecrets.haBaseURLString
     private let haToken = CasaSecrets.haToken
     private let testEntityId = "light.signe_gradient_floor_1"
     private let mushroomEntityId = "light.mushroom"
     private let donutEntityId = "light.donut_socket_1"
-
-    struct LightConfig: Identifiable {
-        let id: String        // Home Assistant entity_id
-        let fallbackName: String
-        let usesWorkingFlag: Bool
-    }
-
-    private let lightConfigs: [LightConfig]
-
-    init() {
-        self._wsClient = StateObject(wrappedValue: HAWebSocketClient())
-        self.lightConfigs = [
-            LightConfig(id: testEntityId,
-                        fallbackName: "Corner Floor Lamp",
-                        usesWorkingFlag: true),
-            LightConfig(id: mushroomEntityId,
-                        fallbackName: "Mushroom",
-                        usesWorkingFlag: false),
-            LightConfig(id: donutEntityId,
-                        fallbackName: "Donut Light",
-                        usesWorkingFlag: false)
-        ]
-    }
-
     private func config(for id: String) -> LightConfig? {
-        lightConfigs.first { $0.id == id }
+        vm.configs.first(where: { $0.id == id })
     }
 
     private func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
@@ -140,10 +79,10 @@ struct HomeAssistantTestView: View {
     private func lightBinding(for entityId: String) -> Binding<LightUIState> {
         Binding(
             get: {
-                lights[entityId] ?? LightUIState()
+                vm.lights[entityId] ?? LightUIState()
             },
             set: { newValue in
-                lights[entityId] = newValue
+                vm.lights[entityId] = newValue
             }
         )
     }
@@ -174,7 +113,7 @@ struct HomeAssistantTestView: View {
                         .font(.title2)
                         .foregroundColor(.white.opacity(0.7))
 
-                    Text("Status: \(statusMessage)")
+                    Text("Status: \(vm.statusMessage)")
                         .font(.body)
                         .foregroundColor(.white)
                         .padding(.top, 8)
@@ -183,17 +122,17 @@ struct HomeAssistantTestView: View {
                 ScrollView {
                     GeometryReader { geo in
                         HomeGridLayout(spacing: 16) {
-                            ForEach(lightOrder, id: \.self) { id in
+                            ForEach(vm.lightOrder, id: \.self) { id in
                                 if let cfg = config(for: id) {
                                     lightTile(for: cfg)
                                         .background(
                                             GeometryReader { tileGeo in
                                                 Color.clear
                                                     .onAppear {
-                                                        tileFrames[id] = tileGeo.frame(in: .global)
+                                                        vm.tileFrames[id] = tileGeo.frame(in: .global)
                                                     }
                                                     .onChange(of: tileGeo.frame(in: .global)) { _, newFrame in
-                                                        tileFrames[id] = newFrame
+                                                        vm.tileFrames[id] = newFrame
                                                     }
                                             }
                                         )
@@ -207,17 +146,17 @@ struct HomeAssistantTestView: View {
                     .coordinateSpace(name: "tileArea")
                     .animation(
                         .interactiveSpring(response: 0.32, dampingFraction: 0.82),
-                        value: lightOrder
+                        value: vm.lightOrder
                     )
                     .animation(
                         .spring(response: 0.4, dampingFraction: 0.8),
-                        value: largeTiles
+                        value: vm.largeTiles
                     )
                 }
             }
             .padding()
-            .opacity(isOverviewVisible ? 1 : 0)
-            .offset(y: isOverviewVisible ? 0 : 12)
+            .opacity(vm.isOverviewVisible ? 1 : 0)
+            .offset(y: vm.isOverviewVisible ? 0 : 12)
 
             // --- THE EXPANDED OVERLAY ---
             detailSheet
@@ -225,10 +164,10 @@ struct HomeAssistantTestView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             // Tapping the background exits edit mode if active
-            guard isEditingOverview else { return }
+            guard vm.isEditingOverview else { return }
             impact(.light)
             withAnimation(.easeOut(duration: 0.18)) {
-                isEditingOverview = false
+                vm.isEditingOverview = false
             }
         }
         // Global nav overlay, independent of tiles / detail morph
@@ -241,42 +180,40 @@ struct HomeAssistantTestView: View {
         // Animation config for the morph between grid and expanded card
         .animation(
             .spring(response: 0.45, dampingFraction: 0.75, blendDuration: 0),
-            value: isShowingDetail
+            value: vm.isShowingDetail
         )
         .animation(
             .spring(response: 0.5, dampingFraction: 0.8),
-            value: activeEntityId
+            value: vm.activeEntityId
         )
         .onAppear {
-            // Preserve your existing entrance animation + pre-seeding logic
-            if !hasAnimatedEntrance {
-                hasAnimatedEntrance = true
-                isOverviewVisible = false
+            if !vm.hasAnimatedEntrance {
+                vm.hasAnimatedEntrance = true
+                vm.isOverviewVisible = false
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-                    isOverviewVisible = true
+                    vm.isOverviewVisible = true
                 }
             } else {
-                // If the view reappears later, keep it visible without reanimating.
-                isOverviewVisible = true
+                vm.isOverviewVisible = true
             }
 
             // Preseed light state and animation dictionaries
-            for cfg in lightConfigs {
-                if lights[cfg.id] == nil {
-                    lights[cfg.id] = LightUIState()
+            for cfg in vm.configs {
+                if vm.lights[cfg.id] == nil {
+                    vm.lights[cfg.id] = LightUIState()
                 }
-                if tileCircleScale[cfg.id] == nil {
-                    tileCircleScale[cfg.id] = 1.0
+                if vm.tileCircleScale[cfg.id] == nil {
+                    vm.tileCircleScale[cfg.id] = 1.0
                 }
-                if tileGlowOpacity[cfg.id] == nil {
-                    tileGlowOpacity[cfg.id] = 0.0
+                if vm.tileGlowOpacity[cfg.id] == nil {
+                    vm.tileGlowOpacity[cfg.id] = 0.0
                 }
-                if tileGlowScale[cfg.id] == nil {
-                    tileGlowScale[cfg.id] = 1.0
+                if vm.tileGlowScale[cfg.id] == nil {
+                    vm.tileGlowScale[cfg.id] = 1.0
                 }
             }
-            if lightOrder.isEmpty {
-                lightOrder = lightConfigs.map { $0.id }
+            if vm.lightOrder.isEmpty {
+                vm.lightOrder = vm.configs.map { $0.id }
             }
         }
         .task {
@@ -296,7 +233,7 @@ struct HomeAssistantTestView: View {
                 Task { @MainActor in
                     // First handle Adaptive Lighting switches: update mapping and bail out.
                     if entityId.hasPrefix("switch.adaptive_lighting") {
-                        updateAdaptiveLighting(from: entityId, state: newState, attributes: attrs)
+                        await updateAdaptiveLighting(from: entityId, state: newState, attributes: attrs)
                         return
                     }
 
@@ -312,7 +249,7 @@ struct HomeAssistantTestView: View {
 
                     // Core state + friendly name from HA
                     let now = Date()
-                    let deadline = ignoreRemoteStateUntil[entityId] ?? .distantPast
+                    let deadline = vm.ignoreRemoteStateUntil[entityId] ?? .distantPast
                     if now >= deadline {
                         // Only let HA override our state if we are outside the optimistic window
                         light.wrappedValue.state = newState
@@ -325,14 +262,14 @@ struct HomeAssistantTestView: View {
                     // When HA reports a change and we're not in the optimistic window,
                     // only adopt brightness values for "on" states. For "off", we keep
                     // the last brightness so a quick toggle back on feels instant.
-                    if !isDraggingBrightness && Date() >= ignoreRemoteBrightnessUntil {
+                    if !vm.isDraggingBrightness && Date() >= vm.ignoreRemoteBrightnessUntil {
                         if newState == "on", let pct = newBrightness {
                             light.wrappedValue.brightnessPercent = pct
                         }
 
                         // If this is the light currently shown in the detail view,
                         // keep the vertical slider in sync with HA.
-                        if activeEntityId == entityId {
+                        if vm.activeEntityId == entityId {
                             syncSliderToActiveLight()
                         }
                     }
@@ -347,9 +284,9 @@ struct HomeAssistantTestView: View {
     // --- HELPER FUNCTIONS USED BY THE LIGHTCARD-BASED LAYOUT ---
     func handleTileTap(cfg: LightConfig) {
         // In edit mode, taps should not open detail or toggle.
-        if isEditingOverview { return }
+        if vm.isEditingOverview { return }
 
-        let lightState = lights[cfg.id] ?? LightUIState()
+        let lightState = vm.lights[cfg.id] ?? LightUIState()
 
         if lightState.supportsBrightness {
             // Dimmable entities: use the existing openDetail helper so
@@ -369,15 +306,15 @@ struct HomeAssistantTestView: View {
 
     func closeDetail() {
         impact(.light)
-        isColorButtonVisible = false
+        vm.isColorButtonVisible = false
         withAnimation(.easeInOut(duration: 0.26)) {
-            isShowingDetail = false
+            vm.isShowingDetail = false
         }
     }
 
     func handleBrightnessDrag(_ value: DragGesture.Value) {
         // Mirror the logic that previously lived inside the detailSheet DragGesture
-        let currentLight = lights[activeEntityId] ?? LightUIState()
+        let currentLight = vm.lights[vm.activeEntityId] ?? LightUIState()
         let isLightOnState: Bool = (currentLight.state == "on")
 
         // Brightness used only for initializing drags (based on HA/state)
@@ -388,14 +325,14 @@ struct HomeAssistantTestView: View {
             return currentLight.brightnessPercent ?? 100
         }()
 
-        if !isDraggingBrightness {
-            isDraggingBrightness = true
-            dragStartBrightness = effectiveBrightnessForDrag
+        if !vm.isDraggingBrightness {
+            vm.isDraggingBrightness = true
+            vm.dragStartBrightness = effectiveBrightnessForDrag
         }
 
         // Drag up to increase, down to decrease
         let delta = -Double(value.translation.height) / 3.0
-        let rawPct = Double(dragStartBrightness) + delta
+        let rawPct = Double(vm.dragStartBrightness) + delta
 
         // Compute a small, directional overshoot fraction for visual stretch
         var overshoot: CGFloat = 0.0
@@ -413,33 +350,33 @@ struct HomeAssistantTestView: View {
         } else {
             overshoot = 0.0
         }
-        brightnessOvershoot = overshoot
+        vm.brightnessOvershoot = overshoot
 
         // Clamp brightness for logic / HA
         let clampedDouble = min(100, max(0, rawPct))
         let newPctInt = Int(clampedDouble.rounded())
 
         let previousPct: Int
-        if let state = lights[activeEntityId] {
-            previousPct = state.brightnessPercent ?? dragStartBrightness
+        if let state = vm.lights[vm.activeEntityId] {
+            previousPct = state.brightnessPercent ?? vm.dragStartBrightness
         } else {
-            previousPct = dragStartBrightness
+            previousPct = vm.dragStartBrightness
         }
 
-        if lights[activeEntityId] == nil {
-            lights[activeEntityId] = LightUIState()
+        if vm.lights[vm.activeEntityId] == nil {
+            vm.lights[vm.activeEntityId] = LightUIState()
         }
-        lights[activeEntityId]?.brightnessPercent = newPctInt
+        vm.lights[vm.activeEntityId]?.brightnessPercent = newPctInt
 
         // Fill goes empty when we are at 0
-        visualBrightnessFraction = newPctInt <= 0 ? 0.0 : clampedDouble / 100.0
+        vm.visualBrightnessFraction = newPctInt <= 0 ? 0.0 : clampedDouble / 100.0
 
         // Haptic when crossing down to 0%
         if newPctInt == 0 && previousPct > 0 {
             impact(.rigid)
         }
 
-        lastLocalBrightnessChangeTime = Date()
+        vm.lastLocalBrightnessChangeTime = Date()
 
         // Only send live brightness updates when the light is actually on
         if newPctInt > 0 {
@@ -448,19 +385,19 @@ struct HomeAssistantTestView: View {
     }
 
     func handleBrightnessDragEnd(_ value: DragGesture.Value) {
-        isDraggingBrightness = false
+        vm.isDraggingBrightness = false
 
         // Let the pill snap back from any overshoot
         withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-            brightnessOvershoot = 0.0
+            vm.brightnessOvershoot = 0.0
         }
 
         let finalPct: Int
-        if let state = lights[activeEntityId], let pct = state.brightnessPercent {
+        if let state = vm.lights[vm.activeEntityId], let pct = state.brightnessPercent {
             finalPct = pct
         } else {
             // Fallback: whatever we started from
-            let currentLight = lights[activeEntityId] ?? LightUIState()
+            let currentLight = vm.lights[vm.activeEntityId] ?? LightUIState()
             let isLightOnState: Bool = (currentLight.state == "on")
             if !isLightOnState {
                 finalPct = 0
@@ -481,12 +418,12 @@ struct HomeAssistantTestView: View {
     private var activeLightColorBinding: Binding<Color> {
         Binding(
             get: {
-                lights[activeEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
+                vm.lights[vm.activeEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
             },
             set: { newColor in
-                var state = lights[activeEntityId] ?? LightUIState()
+                var state = vm.lights[vm.activeEntityId] ?? LightUIState()
                 state.color = newColor
-                lights[activeEntityId] = state
+                vm.lights[vm.activeEntityId] = state
             }
         )
     }
@@ -494,18 +431,18 @@ struct HomeAssistantTestView: View {
     private var activeTempFractionBinding: Binding<Double> {
         Binding(
             get: {
-                lights[activeEntityId]?.tempFraction ?? 0.5
+                vm.lights[vm.activeEntityId]?.tempFraction ?? 0.5
             },
             set: { newValue in
-                var state = lights[activeEntityId] ?? LightUIState()
+                var state = vm.lights[vm.activeEntityId] ?? LightUIState()
                 state.tempFraction = newValue
-                lights[activeEntityId] = state
+                vm.lights[vm.activeEntityId] = state
             }
         )
     }
 
     private func isAdaptiveLightingOn(for entityId: String) -> Bool {
-        adaptiveLightingEnabled[entityId] ?? false
+        vm.adaptiveLightingEnabled[entityId] ?? false
     }
 
     private func tileBackgroundId(for entityId: String) -> String {
@@ -521,18 +458,18 @@ struct HomeAssistantTestView: View {
     }
 
     private var activeTileBackgroundId: String {
-        tileBackgroundId(for: activeEntityId)
+        tileBackgroundId(for: vm.activeEntityId)
     }
 
     private var activeIconId: String {
-        iconId(for: activeEntityId)
+        iconId(for: vm.activeEntityId)
     }
 
     private func tileFillColor(for entityId: String, isOn: Bool) -> Color {
         // When this entity is active in the detail view, make its tile background
         // fully transparent so it does not show up as a blurred/ghost pill behind
         // the vertical brightness slider.
-        if isShowingDetail && activeEntityId == entityId {
+        if vm.isShowingDetail && vm.activeEntityId == entityId {
             return Color.clear
         } else {
             return isOn ? Color.white : Color.black.opacity(0.28)
@@ -555,15 +492,15 @@ struct HomeAssistantTestView: View {
     }
 
     private func circleScale(for entityId: String) -> CGFloat {
-        tileCircleScale[entityId] ?? 1.0
+        vm.tileCircleScale[entityId] ?? 1.0
     }
 
     private func glowOpacity(for entityId: String) -> Double {
-        tileGlowOpacity[entityId] ?? 0.0
+        vm.tileGlowOpacity[entityId] ?? 0.0
     }
 
     private func glowScale(for entityId: String) -> CGFloat {
-        tileGlowScale[entityId] ?? 1.0
+        vm.tileGlowScale[entityId] ?? 1.0
     }
 
 
@@ -571,8 +508,8 @@ struct HomeAssistantTestView: View {
         let light = lightBinding(for: config.id)
         let isOn = (light.wrappedValue.state == "on")
 
-        let isLarge = largeTiles.contains(config.id)
-        let isShowingResize = (tileShowingResize == config.id)
+        let isLarge = vm.largeTiles.contains(config.id)
+        let isShowingResize = (vm.tileShowingResize == config.id)
         let baseHeight: CGFloat = 70      // height of a normal tile
         let rowGap: CGFloat = 16          // vertical gap between rows
         let largeHeight: CGFloat = baseHeight * 2 + rowGap  // two tiles + gap
@@ -610,13 +547,13 @@ struct HomeAssistantTestView: View {
                     .frame(width: 34, height: 34)
                     .matchedGeometryEffect(
                         id: iconId(for: config.id),
-                        in: tileNamespace,
+                        in: gridNamespace,
                         // Ghost must never be a source
-                        isSource: !isShowingDetail && !isGhost
+                        isSource: !vm.isShowingDetail && !isGhost
                     )
                     .contentShape(Circle())
                     .onTapGesture {
-                        guard !isEditingOverview else { return }
+                        guard !vm.isEditingOverview else { return }
                         Task {
                             await toggleLight(entityId: config.id, light: light, usesWorkingFlag: config.usesWorkingFlag)
                         }
@@ -640,30 +577,30 @@ struct HomeAssistantTestView: View {
                             )
                     }
                     .opacity(
-                        activeEntityId == config.id
-                        ? (showOverviewTileText ? 1 : 0)
+                        vm.activeEntityId == config.id
+                        ? (vm.showOverviewTileText ? 1 : 0)
                         : 1
                     )
 
                     Spacer()
                 }
                 .opacity(1.0)
-                .animation(nil, value: draggingLightId)
+                .animation(nil, value: vm.draggingLightId)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     // In edit mode, taps on the tile toggle the resize button for this tile
-                    if isEditingOverview {
+                    if vm.isEditingOverview {
                         withAnimation(.easeInOut(duration: 0.15)) {
-                            if tileShowingResize == config.id {
-                                tileShowingResize = nil
+                            if vm.tileShowingResize == config.id {
+                                vm.tileShowingResize = nil
                             } else {
-                                tileShowingResize = config.id
+                                vm.tileShowingResize = config.id
                             }
                         }
                         return
                     }
 
-                    let supports = lights[config.id]?.supportsBrightness ?? true
+                    let supports = vm.lights[config.id]?.supportsBrightness ?? true
 
                     if supports {
                         // Dimmable entities: tap tile = open detail
@@ -681,25 +618,25 @@ struct HomeAssistantTestView: View {
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity)
                 .frame(height: effectiveHeight)
-                .animation(nil, value: draggingLightId)
-                .allowsHitTesting(!isShowingDetail)
+                .animation(nil, value: vm.draggingLightId)
+                .allowsHitTesting(!vm.isShowingDetail)
                 .background(
                     RoundedRectangle(cornerRadius: 26, style: .continuous)
                         .fill(tileFillColor(for: config.id, isOn: isOn))
                         .opacity(1.0)
-                        .animation(nil, value: draggingLightId)
+                        .animation(nil, value: vm.draggingLightId)
                 )
                 .overlay(alignment: .topTrailing) {
-                    if isEditingOverview && isShowingResize && !isGhost {
+                    if vm.isEditingOverview && isShowingResize && !isGhost {
                         Button {
                             impact(.light)
-                            if largeTiles.contains(config.id) {
-                                largeTiles.remove(config.id)
+                            if vm.largeTiles.contains(config.id) {
+                                vm.largeTiles.remove(config.id)
                             } else {
-                                largeTiles.insert(config.id)
+                                vm.largeTiles.insert(config.id)
                             }
                         } label: {
-                            Image(systemName: largeTiles.contains(config.id)
+                            Image(systemName: vm.largeTiles.contains(config.id)
                                   ? "arrow.down.right.and.arrow.up.left"   // shrink
                                   : "arrow.up.left.and.arrow.down.right")  // grow
                                 .font(.system(size: 13, weight: .semibold))
@@ -726,29 +663,38 @@ struct HomeAssistantTestView: View {
             }
             .matchedGeometryEffect(
                 id: cardGeometryId(for: config.id),
-                in: tileNamespace,
-                isSource: !isShowingDetail && !isGhost
+                in: gridNamespace,
+                isSource: !vm.isShowingDetail && !isGhost
             )
             // Apply per-tile jiggle while in edit mode
-            .modifier(JiggleModifier(isEnabled: isEditingOverview))
+            .modifier(JiggleModifier(isEnabled: vm.isEditingOverview))
             // Only scale the dragging item if it is NOT the ghost (so the hole stays regular size for layout)
             .scaleEffect(1.0)
             // Tell the layout how many "rows" this tile should span
             .gridRowSpan(isLarge ? 2 : 1)
             .onDrag {
-                guard isEditingOverview else {
+                guard vm.isEditingOverview else {
                     return NSItemProvider()
                 }
-                draggingLightId = config.id
+                vm.draggingLightId = config.id
                 return NSItemProvider(object: config.id as NSString)
             }
             .onDrop(
                 of: [UTType.text],
                 delegate: LightDropDelegate(
                     itemId: config.id,
-                    currentDraggingId: $draggingLightId,
-                    lightOrder: $lightOrder,
-                    isEditingOverview: $isEditingOverview
+                    currentDraggingId: Binding(
+                        get: { vm.draggingLightId },
+                        set: { vm.draggingLightId = $0 }
+                    ),
+                    lightOrder: Binding(
+                        get: { vm.lightOrder },
+                        set: { vm.lightOrder = $0 }
+                    ),
+                    isEditingOverview: Binding(
+                        get: { vm.isEditingOverview },
+                        set: { vm.isEditingOverview = $0 }
+                    )
                 )
             )
         }
@@ -777,7 +723,7 @@ struct HomeAssistantTestView: View {
             .onTapGesture {
                 impact(.light)
                 withAnimation(.easeInOut(duration: 0.16)) {
-                    isEditingOverview.toggle()
+                    vm.isEditingOverview.toggle()
                 }
             }
         }
@@ -787,37 +733,37 @@ struct HomeAssistantTestView: View {
         .padding(.vertical, 9)
         .glassEffect(.regular.interactive())
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .opacity(isShowingDetail ? 0 : 1)
-        .allowsHitTesting(!isShowingDetail)
-        .animation(.easeOut(duration: 0.16), value: isShowingDetail)
+        .opacity(vm.isShowingDetail ? 0 : 1)
+        .allowsHitTesting(!vm.isShowingDetail)
+        .animation(.easeOut(duration: 0.16), value: vm.isShowingDetail)
     }
 
     // Full-screen overlay that shows the active light's detail / brightness controls.
     @ViewBuilder
     private var detailSheet: some View {
-        if isShowingDetail {
+        if vm.isShowingDetail {
             ZStack {
                 // Backdrop – tap to close the detail panel or the color browser
                 Rectangle()
                     .fill(.ultraThinMaterial)
                     .ignoresSafeArea()
                     .onTapGesture {
-                        if isShowingColorBrowser {
+                        if vm.isShowingColorBrowser {
                             impact(.light)
                             withAnimation(.spring(response: 0.60, dampingFraction: 0.9)) {
-                                isShowingColorBrowser = false
-                                colorSheetOffset = 0
+                                vm.isShowingColorBrowser = false
+                                vm.colorSheetOffset = 0
                             }
                         } else {
                             impact(.light)
-                            isColorButtonVisible = false
+                            vm.isColorButtonVisible = false
                             withAnimation(.easeInOut(duration: 0.26)) {
-                                isShowingDetail = false
+                                vm.isShowingDetail = false
                             }
                         }
                     }
 
-                let currentLight = lights[activeEntityId] ?? LightUIState()
+                let currentLight = vm.lights[vm.activeEntityId] ?? LightUIState()
                 let isLightOnState: Bool = (currentLight.state == "on")
 
                 // Brightness used only for initializing drags (based on HA/state)
@@ -829,7 +775,7 @@ struct HomeAssistantTestView: View {
                 }()
 
                 // Slider-driven brightness for UI (label + fill) – fully optimistic
-                let sliderFraction = max(0.0, min(1.0, visualBrightnessFraction))
+                let sliderFraction = max(0.0, min(1.0, vm.visualBrightnessFraction))
                 let uiBrightnessPercent = Int((sliderFraction * 100.0).rounded())
                 let isOnNow: Bool = uiBrightnessPercent > 0
 
@@ -868,8 +814,8 @@ struct HomeAssistantTestView: View {
                                 }
                             )
                             .scaleEffect(
-                                y: 1.0 + abs(brightnessOvershoot),
-                                anchor: brightnessOvershoot >= 0 ? .bottom : .top
+                                y: 1.0 + abs(vm.brightnessOvershoot),
+                                anchor: vm.brightnessOvershoot >= 0 ? .bottom : .top
                             )
 
                         ZStack {
@@ -885,29 +831,29 @@ struct HomeAssistantTestView: View {
                         .frame(width: 52, height: 52)
                         .matchedGeometryEffect(
                             id: activeIconId,
-                            in: tileNamespace,
-                            isSource: isShowingDetail
+                            in: gridNamespace,
+                            isSource: vm.isShowingDetail
                         )
                         .padding(.bottom, 24)
                     }
                     .matchedGeometryEffect(
-                        id: cardGeometryId(for: activeEntityId),
-                        in: tileNamespace,
-                        isSource: isShowingDetail
+                        id: cardGeometryId(for: vm.activeEntityId),
+                        in: gridNamespace,
+                        isSource: vm.isShowingDetail
                     )
                     .frame(width: 120, height: 340)
                     .shadow(color: Color.black.opacity(0.35), radius: 22, x: 0, y: 10)
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                if !isDraggingBrightness {
-                                    isDraggingBrightness = true
-                                    dragStartBrightness = effectiveBrightnessForDrag
+                                if !vm.isDraggingBrightness {
+                                    vm.isDraggingBrightness = true
+                                    vm.dragStartBrightness = effectiveBrightnessForDrag
                                 }
 
                                 // Drag up to increase, down to decrease
                                 let delta = -Double(value.translation.height) / 3.0
-                                let rawPct = Double(dragStartBrightness) + delta
+                                let rawPct = Double(vm.dragStartBrightness) + delta
 
                                 // Compute a small, directional overshoot fraction for visual stretch
                                 var overshoot: CGFloat = 0.0
@@ -925,33 +871,33 @@ struct HomeAssistantTestView: View {
                                 } else {
                                     overshoot = 0.0
                                 }
-                                brightnessOvershoot = overshoot
+                                vm.brightnessOvershoot = overshoot
 
                                 // Clamp brightness for logic / HA
                                 let clampedDouble = min(100, max(0, rawPct))
                                 let newPctInt = Int(clampedDouble.rounded())
 
                                 let previousPct: Int
-                                if let state = lights[activeEntityId] {
-                                    previousPct = state.brightnessPercent ?? dragStartBrightness
+                                if let state = vm.lights[vm.activeEntityId] {
+                                    previousPct = state.brightnessPercent ?? vm.dragStartBrightness
                                 } else {
-                                    previousPct = dragStartBrightness
+                                    previousPct = vm.dragStartBrightness
                                 }
 
-                                if lights[activeEntityId] == nil {
-                                    lights[activeEntityId] = LightUIState()
+                                if vm.lights[vm.activeEntityId] == nil {
+                                    vm.lights[vm.activeEntityId] = LightUIState()
                                 }
-                                lights[activeEntityId]?.brightnessPercent = newPctInt
+                                vm.lights[vm.activeEntityId]?.brightnessPercent = newPctInt
 
                                 // Fill goes empty when we are at 0
-                                visualBrightnessFraction = newPctInt <= 0 ? 0.0 : clampedDouble / 100.0
+                                vm.visualBrightnessFraction = newPctInt <= 0 ? 0.0 : clampedDouble / 100.0
 
                                 // Haptic when crossing down to 0%
                                 if newPctInt == 0 && previousPct > 0 {
                                     impact(.rigid)
                                 }
 
-                                lastLocalBrightnessChangeTime = Date()
+                                vm.lastLocalBrightnessChangeTime = Date()
 
                                 // Only send live brightness updates when the light is actually on
                                 if newPctInt > 0 {
@@ -959,15 +905,15 @@ struct HomeAssistantTestView: View {
                                 }
                             }
                             .onEnded { _ in
-                                isDraggingBrightness = false
+                                vm.isDraggingBrightness = false
 
                                 // Let the pill snap back from any overshoot
                                 withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                                    brightnessOvershoot = 0.0
+                                    vm.brightnessOvershoot = 0.0
                                 }
 
                                 let finalPct: Int
-                                if let state = lights[activeEntityId],
+                                if let state = vm.lights[vm.activeEntityId],
                                    let pct = state.brightnessPercent {
                                     finalPct = pct
                                 } else {
@@ -1008,7 +954,7 @@ struct HomeAssistantTestView: View {
                                 )
 
                             // Inner content: either solid color or Adaptive Lighting icon
-                            if isAdaptiveLightingOn(for: activeEntityId) {
+                            if isAdaptiveLightingOn(for: vm.activeEntityId) {
                                 Circle()
                                     .fill(.ultraThinMaterial)
                                     .padding(6)
@@ -1028,11 +974,11 @@ struct HomeAssistantTestView: View {
                         .onTapGesture {
                             impact(.light)
                             withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
-                                isShowingColorBrowser = true
+                                vm.isShowingColorBrowser = true
                             }
                         }
                     }
-                    .opacity(isColorButtonVisible ? 1 : 0)
+                    .opacity(vm.isColorButtonVisible ? 1 : 0)
 
                     Spacer(minLength: 0)
                 }
@@ -1043,7 +989,7 @@ struct HomeAssistantTestView: View {
                 .zIndex(1)
 
                 // Combined color/temperature browser sheet with stacked layout
-                if isShowingColorBrowser {
+                if vm.isShowingColorBrowser {
                     VStack {
                         Spacer()
 
@@ -1084,14 +1030,14 @@ struct HomeAssistantTestView: View {
                         .padding(.horizontal, 20)
                         .padding(.bottom, 24)
                     }
-                    .offset(y: colorSheetOffset)
+                    .offset(y: vm.colorSheetOffset)
                     .gesture(
                         DragGesture()
                             .onChanged { value in
                                 let translation = value.translation.height
                                 // Only allow dragging down
                                 if translation > 0 {
-                                    colorSheetOffset = translation
+                                    vm.colorSheetOffset = translation
                                 }
                             }
                             .onEnded { value in
@@ -1101,12 +1047,12 @@ struct HomeAssistantTestView: View {
                                     impact(.light)
 
                                     withAnimation(.spring(response: 0.60, dampingFraction: 0.9)) {
-                                        isShowingColorBrowser = false
-                                        colorSheetOffset = 0
+                                        vm.isShowingColorBrowser = false
+                                        vm.colorSheetOffset = 0
                                     }
                                 } else {
                                     withAnimation(.spring(response: 0.60, dampingFraction: 0.9)) {
-                                        colorSheetOffset = 0
+                                        vm.colorSheetOffset = 0
                                     }
                                 }
                             }
@@ -1136,27 +1082,27 @@ struct HomeAssistantTestView: View {
     // Sync the vertical brightness slider to whichever light is currently active.
     // This is the only place that writes visualBrightnessFraction for entry/HA sync.
     private func syncSliderToActiveLight() {
-        let light = lights[activeEntityId] ?? LightUIState()
+        let light = vm.lights[vm.activeEntityId] ?? LightUIState()
         let frac = uiBrightnessFraction(for: light)
-        visualBrightnessFraction = frac
-        brightnessOvershoot = 0.0
+        vm.visualBrightnessFraction = frac
+        vm.brightnessOvershoot = 0.0
     }
 
     // Centralized way to open the detail view for any light entity.
     private func openDetail(for entityId: String) {
         // If this entity is just on/off, there is no brightness UI to show.
-        if let state = lights[entityId], state.supportsBrightness == false {
+        if let state = vm.lights[entityId], state.supportsBrightness == false {
             return
         }
         impact(.rigid)
-        activeEntityId = entityId
-        isColorButtonVisible = true
+        vm.activeEntityId = entityId
+        vm.isColorButtonVisible = true
 
         // Always sync slider to this light before animating in
         syncSliderToActiveLight()
 
         withAnimation(.spring(response: 0.25, dampingFraction: 0.9)) {
-            isShowingDetail = true
+            vm.isShowingDetail = true
         }
     }
 
@@ -1174,19 +1120,19 @@ struct HomeAssistantTestView: View {
         let minInterval: TimeInterval = 0.04
 
         // Time-based throttle: if the last send was too recent, skip this one.
-        if now.timeIntervalSince(lastBrightnessSendTime) < minInterval {
+        if now.timeIntervalSince(vm.lastBrightnessSendTime) < minInterval {
             return
         }
 
         // Optional value-based throttle: if brightness hasn't changed meaningfully, skip.
-        if let last = lastSentBrightnessPct, abs(last - clamped) < 1 {
+        if let last = vm.lastSentBrightnessPct, abs(last - clamped) < 1 {
             return
         }
 
-        lastSentBrightnessPct = clamped
-        lastBrightnessSendTime = now
+        vm.lastSentBrightnessPct = clamped
+        vm.lastBrightnessSendTime = now
         // For a short window, treat the local slider as the only truth
-        ignoreRemoteBrightnessUntil = now.addingTimeInterval(0.4)
+        vm.ignoreRemoteBrightnessUntil = now.addingTimeInterval(0.4)
 
         Task {
             await sendBrightnessToHA(clamped)
@@ -1205,7 +1151,7 @@ struct HomeAssistantTestView: View {
             if visited.contains(id) { return }
             visited.insert(id)
 
-            if let members = adaptiveLightingGroupMembers[id], !members.isEmpty {
+            if let members = vm.adaptiveLightingGroupMembers[id], !members.isEmpty {
                 for m in members {
                     expand(m)
                 }
@@ -1251,7 +1197,7 @@ struct HomeAssistantTestView: View {
         // Simple model: assume each light is in at most one AL switch.
         // If there are multiple, the last event wins.
         for lightId in expandedLights {
-            adaptiveLightingEnabled[lightId] = isOn
+            vm.adaptiveLightingEnabled[lightId] = isOn
         }
     }
 
@@ -1294,7 +1240,7 @@ struct HomeAssistantTestView: View {
             }
 
             await MainActor.run {
-                adaptiveLightingGroupMembers = groupMap
+                vm.adaptiveLightingGroupMembers = groupMap
             }
 
             // 2) Now process all Adaptive Lighting switches
@@ -1321,7 +1267,7 @@ struct HomeAssistantTestView: View {
         let urlString = haBaseURLString + "/api/"
         guard let url = URL(string: urlString) else {
             await MainActor.run {
-                statusMessage = "Invalid base URL"
+                vm.statusMessage = "Invalid base URL"
             }
             return
         }
@@ -1336,7 +1282,7 @@ struct HomeAssistantTestView: View {
             guard let http = response as? HTTPURLResponse else {
                 print("HA test: non HTTP response")
                 await MainActor.run {
-                    statusMessage = "No HTTP response"
+                    vm.statusMessage = "No HTTP response"
                 }
                 return
             }
@@ -1345,17 +1291,17 @@ struct HomeAssistantTestView: View {
 
             if (200..<300).contains(http.statusCode) {
                 await MainActor.run {
-                    statusMessage = "Connected (\(http.statusCode))"
+                    vm.statusMessage = "Connected (\(http.statusCode))"
                 }
             } else {
                 await MainActor.run {
-                    statusMessage = "HA error \(http.statusCode)"
+                    vm.statusMessage = "HA error \(http.statusCode)"
                 }
             }
         } catch {
             print("HA test error:", error)
             await MainActor.run {
-                statusMessage = "Request failed: \(error.localizedDescription)"
+                vm.statusMessage = "Request failed: \(error.localizedDescription)"
             }
         }
     }
@@ -1364,7 +1310,7 @@ struct HomeAssistantTestView: View {
     private func fetchLightState(entityId: String, into light: Binding<LightUIState>) async {
         if entityId == testEntityId {
             await MainActor.run {
-                isWorking = true
+                vm.isWorking = true
             }
         }
 
@@ -1372,10 +1318,10 @@ struct HomeAssistantTestView: View {
         guard let url = URL(string: urlString) else {
             if entityId == testEntityId {
                 await MainActor.run {
-                    var state = lights[testEntityId] ?? LightUIState()
+                    var state = vm.lights[testEntityId] ?? LightUIState()
                     state.state = "invalid URL"
-                    lights[testEntityId] = state
-                    isWorking = false
+                    vm.lights[testEntityId] = state
+                    vm.isWorking = false
                 }
             }
             return
@@ -1392,10 +1338,10 @@ struct HomeAssistantTestView: View {
                 print("HA state: non HTTP response for", entityId)
                 if entityId == testEntityId {
                     await MainActor.run {
-                        var state = lights[testEntityId] ?? LightUIState()
+                        var state = vm.lights[testEntityId] ?? LightUIState()
                         state.state = "no HTTP response"
-                        lights[testEntityId] = state
-                        isWorking = false
+                        vm.lights[testEntityId] = state
+                        vm.isWorking = false
                     }
                 }
                 return
@@ -1406,10 +1352,10 @@ struct HomeAssistantTestView: View {
             guard (200..<300).contains(http.statusCode) else {
                 if entityId == testEntityId {
                     await MainActor.run {
-                        var state = lights[testEntityId] ?? LightUIState()
+                        var state = vm.lights[testEntityId] ?? LightUIState()
                         state.state = "error \(http.statusCode)"
-                        lights[testEntityId] = state
-                        isWorking = false
+                        vm.lights[testEntityId] = state
+                        vm.isWorking = false
                     }
                 }
                 return
@@ -1475,7 +1421,7 @@ struct HomeAssistantTestView: View {
 
             await MainActor.run {
                 // Update the bound light state
-                var updated = lights[entityId] ?? LightUIState()
+                var updated = vm.lights[entityId] ?? LightUIState()
                 updated.state = state
                 if let n = name {
                     updated.name = n
@@ -1484,8 +1430,8 @@ struct HomeAssistantTestView: View {
                 updated.supportsBrightness = supportsBrightness
 
                 // Initialize the detail fill for the active light
-                if let pct = brightnessPct, entityId == activeEntityId {
-                    visualBrightnessFraction = max(0.02, min(1.0, Double(pct) / 100.0))
+                if let pct = brightnessPct, entityId == vm.activeEntityId {
+                    vm.visualBrightnessFraction = max(0.02, min(1.0, Double(pct) / 100.0))
                 }
 
                 // Update color temperature state if available
@@ -1504,20 +1450,20 @@ struct HomeAssistantTestView: View {
                     updated.color = c
                 }
 
-                lights[entityId] = updated
+                vm.lights[entityId] = updated
 
                 if entityId == testEntityId {
-                    isWorking = false
+                    vm.isWorking = false
                 }
             }
         } catch {
             print("HA state error (\(entityId)):", error)
             if entityId == testEntityId {
                 await MainActor.run {
-                    var state = lights[testEntityId] ?? LightUIState()
+                    var state = vm.lights[testEntityId] ?? LightUIState()
                     state.state = "error: \(error.localizedDescription)"
-                    lights[testEntityId] = state
-                    isWorking = false
+                    vm.lights[testEntityId] = state
+                    vm.isWorking = false
                 }
             }
         }
@@ -1581,7 +1527,7 @@ struct HomeAssistantTestView: View {
 
         await MainActor.run {
             if usesWorkingFlag {
-                isWorking = true
+                vm.isWorking = true
             }
             // Immediately reflect the target state in the UI
             light.wrappedValue.state = newState
@@ -1595,7 +1541,7 @@ struct HomeAssistantTestView: View {
 
             // For a short window, trust our own toggle over HA echoes
             let now = Date()
-            ignoreRemoteStateUntil[entityId] = now.addingTimeInterval(0.3)
+            vm.ignoreRemoteStateUntil[entityId] = now.addingTimeInterval(0.3)
         }
 
         let service = (newState == "on") ? "turn_on" : "turn_off"
@@ -1606,26 +1552,26 @@ struct HomeAssistantTestView: View {
 
             if !(200..<300).contains(http.statusCode) {
                 await MainActor.run {
-                    statusMessage = "Toggle error \(http.statusCode)"
+                    vm.statusMessage = "Toggle error \(http.statusCode)"
                     light.wrappedValue.state = previousState
                     if usesWorkingFlag {
-                        isWorking = false
+                        vm.isWorking = false
                     }
                 }
             } else {
                 await MainActor.run {
                     if usesWorkingFlag {
-                        isWorking = false
+                        vm.isWorking = false
                     }
                 }
             }
         } catch {
             print("HA toggle error (\(entityId)):", error)
             await MainActor.run {
-                statusMessage = "Toggle failed: \(error.localizedDescription)"
+                vm.statusMessage = "Toggle failed: \(error.localizedDescription)"
                 light.wrappedValue.state = previousState
                 if usesWorkingFlag {
-                    isWorking = false
+                    vm.isWorking = false
                 }
             }
         }
@@ -1650,19 +1596,19 @@ struct HomeAssistantTestView: View {
 
         await MainActor.run {
             withAnimation(.spring(response: 0.22, dampingFraction: 0.9)) {
-                var state = lights[activeEntityId] ?? LightUIState()
+                var state = vm.lights[vm.activeEntityId] ?? LightUIState()
                 state.brightnessPercent = clamped
                 state.state = (clamped > 0) ? "on" : "off"
-                lights[activeEntityId] = state
+                vm.lights[vm.activeEntityId] = state
 
-                visualBrightnessFraction = clamped > 0
+                vm.visualBrightnessFraction = clamped > 0
                     ? max(0.02, min(1.0, Double(clamped) / 100.0))
                     : 0.0
             }
             let now = Date()
-            lastLocalBrightnessChangeTime = now
+            vm.lastLocalBrightnessChangeTime = now
             // Keep trusting our own slider for a short time after release
-            ignoreRemoteBrightnessUntil = now.addingTimeInterval(0.4)
+            vm.ignoreRemoteBrightnessUntil = now.addingTimeInterval(0.4)
         }
 
         await sendBrightnessToHA(clamped)
@@ -1671,30 +1617,30 @@ struct HomeAssistantTestView: View {
     private func turnOffFromSlider() async {
         await MainActor.run {
             withAnimation(.spring(response: 0.22, dampingFraction: 0.9)) {
-                var state = lights[activeEntityId] ?? LightUIState()
+                var state = vm.lights[vm.activeEntityId] ?? LightUIState()
                 state.state = "off"
                 state.brightnessPercent = 0
-                lights[activeEntityId] = state
+                vm.lights[vm.activeEntityId] = state
 
-                visualBrightnessFraction = 0.0
+                vm.visualBrightnessFraction = 0.0
             }
             let now = Date()
-            lastLocalBrightnessChangeTime = now
+            vm.lastLocalBrightnessChangeTime = now
             // Ignore any stale HA brightness echoes for a bit
-            ignoreRemoteBrightnessUntil = now.addingTimeInterval(0.4)
+            vm.ignoreRemoteBrightnessUntil = now.addingTimeInterval(0.4)
         }
 
         do {
-            let http = try await callLightService("turn_off", entityId: activeEntityId)
+            let http = try await callLightService("turn_off", entityId: vm.activeEntityId)
             if !(200..<300).contains(http.statusCode) {
                 await MainActor.run {
-                    statusMessage = "Turn off error \(http.statusCode)"
+                    vm.statusMessage = "Turn off error \(http.statusCode)"
                 }
             }
         } catch {
             print("HA turn_off error:", error)
             await MainActor.run {
-                statusMessage = "Turn off failed: \(error.localizedDescription)"
+                vm.statusMessage = "Turn off failed: \(error.localizedDescription)"
             }
         }
     }
@@ -1703,20 +1649,20 @@ struct HomeAssistantTestView: View {
         do {
             let http = try await callLightService(
                 "turn_on",
-                entityId: activeEntityId,
+                entityId: vm.activeEntityId,
                 payload: ["brightness_pct": clamped]
             )
             print("HA brightness: status code", http.statusCode)
 
             if !(200..<300).contains(http.statusCode) {
                 await MainActor.run {
-                    statusMessage = "Brightness error \(http.statusCode)"
+                    vm.statusMessage = "Brightness error \(http.statusCode)"
                 }
             }
         } catch {
             print("HA brightness error:", error)
             await MainActor.run {
-                statusMessage = "Brightness failed: \(error.localizedDescription)"
+                vm.statusMessage = "Brightness failed: \(error.localizedDescription)"
             }
         }
     }
@@ -1739,17 +1685,17 @@ struct HomeAssistantTestView: View {
         let now = Date()
         let minInterval: TimeInterval = 0.08
 
-        if let last = lastSentColorTemp {
+        if let last = vm.lastSentColorTemp {
             let delta = abs(last - mired)
-            let elapsed = now.timeIntervalSince(lastColorTempSendTime)
+            let elapsed = now.timeIntervalSince(vm.lastColorTempSendTime)
 
             if delta < 5 && elapsed < minInterval {
                 return
             }
         }
 
-        lastSentColorTemp = mired
-        lastColorTempSendTime = now
+        vm.lastSentColorTemp = mired
+        vm.lastColorTempSendTime = now
 
         Task {
             await sendColorTemperatureToHA(mired)
@@ -1760,18 +1706,18 @@ struct HomeAssistantTestView: View {
         do {
             let http = try await callLightService(
                 "turn_on",
-                entityId: activeEntityId,
+                entityId: vm.activeEntityId,
                 payload: ["color_temp": mired]
             )
             if !(200..<300).contains(http.statusCode) {
                 await MainActor.run {
-                    statusMessage = "Color temp error \(http.statusCode)"
+                    vm.statusMessage = "Color temp error \(http.statusCode)"
                 }
             }
         } catch {
             print("HA color_temp error:", error)
             await MainActor.run {
-                statusMessage = "Color temp failed: \(error.localizedDescription)"
+                vm.statusMessage = "Color temp failed: \(error.localizedDescription)"
             }
         }
     }
@@ -1782,12 +1728,12 @@ struct HomeAssistantTestView: View {
         let minInterval: TimeInterval = 0.08 // ~12–13 updates per second
 
         // Only allow a send if enough time has passed since the last one
-        if now.timeIntervalSince(lastColorSendTime) < minInterval {
+        if now.timeIntervalSince(vm.lastColorSendTime) < minInterval {
             return
         }
 
         // Optionally skip if the color is effectively the same as the last one
-        if let last = lastSentColor {
+        if let last = vm.lastSentColor {
             func rgbComponents(_ c: Color) -> (CGFloat, CGFloat, CGFloat)? {
                 let ui = UIColor(c)
                 var r: CGFloat = 0
@@ -1809,8 +1755,8 @@ struct HomeAssistantTestView: View {
             }
         }
 
-        lastSentColor = newColor
-        lastColorSendTime = now
+        vm.lastSentColor = newColor
+        vm.lastColorSendTime = now
 
         Task {
             await sendColorToHA(newColor)
@@ -1833,7 +1779,7 @@ struct HomeAssistantTestView: View {
 
         guard uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) else {
             await MainActor.run {
-                statusMessage = "Could not read RGB components"
+                vm.statusMessage = "Could not read RGB components"
             }
             return
         }
@@ -1847,18 +1793,18 @@ struct HomeAssistantTestView: View {
         do {
             let http = try await callLightService(
                 "turn_on",
-                entityId: activeEntityId,
+                entityId: vm.activeEntityId,
                 payload: ["rgb_color": rgb]
             )
             if !(200..<300).contains(http.statusCode) {
                 await MainActor.run {
-                    statusMessage = "Color error \(http.statusCode)"
+                    vm.statusMessage = "Color error \(http.statusCode)"
                 }
             }
         } catch {
             print("HA color error:", error)
             await MainActor.run {
-                statusMessage = "Color failed: \(error.localizedDescription)"
+                vm.statusMessage = "Color failed: \(error.localizedDescription)"
             }
         }
 #endif
@@ -1870,33 +1816,33 @@ struct HomeAssistantTestView: View {
 
         // Circle pop: slightly slower spring
         withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) {
-            tileCircleScale[entityId] = popScale
+            vm.tileCircleScale[entityId] = popScale
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
             withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                tileCircleScale[entityId] = 1.0
+                vm.tileCircleScale[entityId] = 1.0
             }
         }
 
         if isOnNow {
             // Glow pulse when turning on: also a bit slower
             withAnimation(.easeOut(duration: 0.30)) {
-                tileGlowOpacity[entityId] = 0.9
-                tileGlowScale[entityId] = 1.35
+                vm.tileGlowOpacity[entityId] = 0.9
+                vm.tileGlowScale[entityId] = 1.35
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                 withAnimation(.easeOut(duration: 0.32)) {
-                    tileGlowOpacity[entityId] = 0.0
-                    tileGlowScale[entityId] = 1.0
+                    vm.tileGlowOpacity[entityId] = 0.0
+                    vm.tileGlowScale[entityId] = 1.0
                 }
             }
         } else {
             // Ensure glow is off when turning off
             withAnimation(.easeOut(duration: 0.26)) {
-                tileGlowOpacity[entityId] = 0.0
-                tileGlowScale[entityId] = 1.0
+                vm.tileGlowOpacity[entityId] = 0.0
+                vm.tileGlowScale[entityId] = 1.0
             }
         }
     }
@@ -1904,38 +1850,38 @@ struct HomeAssistantTestView: View {
     // Computed properties for observing changes instead of direct onChange on lights dictionary keys
 
     private var signeStateForAnimation: String? {
-        lights[testEntityId]?.state
+        vm.lights[testEntityId]?.state
     }
 
     private var mushroomStateForAnimation: String? {
-        lights[mushroomEntityId]?.state
+        vm.lights[mushroomEntityId]?.state
     }
     
     private var donutStateForAnimation: String? {
-        lights[donutEntityId]?.state
+        vm.lights[donutEntityId]?.state
     }
 
     private var signeColorForChange: Color {
-        lights[testEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
+        vm.lights[testEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
     }
 
     private var mushroomColorForChange: Color {
-        lights[mushroomEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
+        vm.lights[mushroomEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
     }
     private var donutColorForChange: Color {
-        lights[donutEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
+        vm.lights[donutEntityId]?.color ?? Color(red: 1.0, green: 0.78, blue: 0.0)
     }
 
     private var signeTempFractionForChange: Double {
-        lights[testEntityId]?.tempFraction ?? 0.5
+        vm.lights[testEntityId]?.tempFraction ?? 0.5
     }
 
     private var mushroomTempFractionForChange: Double {
-        lights[mushroomEntityId]?.tempFraction ?? 0.5
+        vm.lights[mushroomEntityId]?.tempFraction ?? 0.5
     }
     
     private var donutTempFractionForChange: Double {
-        lights[donutEntityId]?.tempFraction ?? 0.5
+        vm.lights[donutEntityId]?.tempFraction ?? 0.5
     }
 
     // Handles drag & drop reordering for the light tiles in the overview grid.
@@ -2034,12 +1980,12 @@ private struct JiggleModifier: ViewModifier {
 
 struct ReorderLightsView: View {
     @Binding var lightOrder: [String]
-    let configs: [HomeAssistantTestView.LightConfig]
+    let configs: [LightConfig]
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach($lightOrder, id: \.self, editActions: .move) { $id in
+                ForEach(lightOrder, id: \.self) { id in
                     if let config = configs.first(where: { $0.id == id }) {
                         HStack {
                             Text(config.fallbackName)
@@ -2050,6 +1996,9 @@ struct ReorderLightsView: View {
                         Text(id)
                             .foregroundColor(.secondary)
                     }
+                }
+                .onMove { indices, newOffset in
+                    lightOrder.move(fromOffsets: indices, toOffset: newOffset)
                 }
             }
             .navigationTitle("Reorder lights")
@@ -2383,156 +2332,6 @@ struct TemperatureSlider: View {
                         }
                     }
             )
-        }
-    }
-}
-
-final class HAWebSocketClient: ObservableObject {
-    private var webSocketTask: URLSessionWebSocketTask?
-    private var token: String = ""
-    // No single tracked entity; we listen to all, and route in the view.
-    private var onStateChange: ((String, String, String?, Int?, (Double, Double, Double)?, [String: Any]?) -> Void)?
-
-    func connect(
-        baseURLString: String,
-        token: String,
-        onStateChange: @escaping (String, String, String?, Int?, (Double, Double, Double)?, [String: Any]?) -> Void
-    ) {
-        self.token = token
-        self.onStateChange = onStateChange
-
-        guard var components = URLComponents(string: baseURLString) else {
-            print("WS: invalid base URL")
-            return
-        }
-
-        components.scheme = (components.scheme == "https") ? "wss" : "ws"
-        components.path = "/api/websocket"
-
-        guard let url = components.url else {
-            print("WS: invalid websocket URL")
-            return
-        }
-
-        let session = URLSession(configuration: .default)
-        let task = session.webSocketTask(with: url)
-        self.webSocketTask = task
-        task.resume()
-
-        receive()
-    }
-
-    func disconnect() {
-        webSocketTask?.cancel(with: .goingAway, reason: nil)
-        webSocketTask = nil
-    }
-
-    private func send(json: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: json),
-              let text = String(data: data, encoding: .utf8)
-        else {
-            print("WS: failed to encode JSON")
-            return
-        }
-
-        webSocketTask?.send(.string(text)) { error in
-            if let error = error {
-                print("WS send error:", error)
-            }
-        }
-    }
-
-    private func receive() {
-        webSocketTask?.receive { [weak self] result in
-            guard let self else { return }
-
-            switch result {
-            case .failure(let error):
-                print("WS receive error:", error)
-            case .success(let message):
-                self.handle(message: message)
-                // continue listening
-                self.receive()
-            }
-        }
-    }
-
-    private func handle(message: URLSessionWebSocketTask.Message) {
-        guard case let .string(text) = message,
-              let data = text.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            return
-        }
-
-        let type = json["type"] as? String
-
-        switch type {
-        case "auth_required":
-            // respond with auth
-            let auth: [String: Any] = [
-                "type": "auth",
-                "access_token": token
-            ]
-            send(json: auth)
-
-        case "auth_ok":
-            // subscribe to state_changed events
-            let subscribe: [String: Any] = [
-                "id": 1,
-                "type": "subscribe_events",
-                "event_type": "state_changed"
-            ]
-            send(json: subscribe)
-
-        case "event":
-            guard
-                let event = json["event"] as? [String: Any],
-                let data = event["data"] as? [String: Any],
-                let entityId = data["entity_id"] as? String,
-                let newState = data["new_state"] as? [String: Any],
-                let state = newState["state"] as? String
-            else {
-                return
-            }
-
-            let attrs = newState["attributes"] as? [String: Any]
-            let name = attrs?["friendly_name"] as? String
-
-            var brightnessPct: Int? = nil
-            if let rgb = attrs?["rgb_color"] as? [Any], rgb.count == 3 {
-                func toDouble(_ any: Any) -> Double? {
-                    if let d = any as? Double { return d }
-                    if let i = any as? Int { return Double(i) }
-                    return nil
-                }
-                if let r = toDouble(rgb[0]), let g = toDouble(rgb[1]), let b = toDouble(rgb[2]) {
-                    brightnessPct = Int((r + g + b) / 3.0) // Dummy placeholder if needed
-                }
-            }
-            if let b = attrs?["brightness"] as? Double {
-                brightnessPct = Int((b / 255.0 * 100.0).rounded())
-            } else if let bInt = attrs?["brightness"] as? Int {
-                brightnessPct = Int((Double(bInt) / 255.0 * 100.0).rounded())
-            }
-
-            var rgbTriple: (Double, Double, Double)? = nil
-            if let rgb = attrs?["rgb_color"] as? [Any], rgb.count == 3 {
-                func toDouble(_ any: Any) -> Double? {
-                    if let d = any as? Double { return d }
-                    if let i = any as? Int { return Double(i) }
-                    return nil
-                }
-                if let r = toDouble(rgb[0]), let g = toDouble(rgb[1]), let b = toDouble(rgb[2]) {
-                    rgbTriple = (r / 255.0, g / 255.0, b / 255.0)
-                }
-            }
-
-            // Now we tell the view exactly which entity changed.
-            onStateChange?(entityId, state, name, brightnessPct, rgbTriple, attrs)
-
-        default:
-            break
         }
     }
 }
