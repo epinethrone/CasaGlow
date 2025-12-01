@@ -1,171 +1,136 @@
 import Foundation
-import Combine
 
-final class CasaHAWebSocketClient: ObservableObject {
-    enum ConnectionState: Equatable {
-        case disconnected
-        case connecting
-        case connected
-        case failed(Error)
-    }
-
-    @Published private(set) var state: ConnectionState = .disconnected
+final class HAWebSocketClient {
 
     private var webSocketTask: URLSessionWebSocketTask?
-    private var session: URLSession = .shared
-    private var receiveTask: Task<Void, Never>?
+    private var token: String = ""
+    private var onStateChange: ((String, String, String?, Int?, (Double, Double, Double)?, [String: Any]?) -> Void)?
+   
+    func connect(
+        baseURLString: String,
+        token: String,
+        onStateChange: @escaping (String, String, String?, Int?, (Double, Double, Double)?, [String: Any]?) -> Void
+    ) {
+        self.token = token
+        self.onStateChange = onStateChange
 
-    // Home Assistant message callback signature used in CasaGlowApp.swift
-    // (entityId, newState, newName, newBrightness, rgbTriple, attrs)
-    typealias MessageHandler = (
-        _ entityId: String,
-        _ newState: String?,
-        _ newName: String?,
-        _ newBrightness: Int?,
-        _ rgbTriple: (Int, Int, Int)?,
-        _ attributes: [String: Any]
-    ) -> Void
-
-    private var handler: MessageHandler?
-
-    func connect(baseURLString: String, token: String, handler: @escaping MessageHandler) {
-        self.handler = handler
-        guard let url = URL(string: baseURLString)?.appendingPathComponent("api/websocket") else {
-            self.state = .failed(NSError(domain: "CasaHAWebSocketClient", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid base URL"]))
+        guard var components = URLComponents(string: baseURLString) else {
+            print("WS: invalid base URL")
             return
         }
 
-        state = .connecting
+        components.scheme = (components.scheme == "https") ? "wss" : "ws"
+        components.path = "/api/websocket"
 
-        let config = URLSessionConfiguration.default
-        let session = URLSession(configuration: config)
-        self.session = session
+        guard let url = components.url else {
+            print("WS: invalid websocket URL")
+            return
+        }
+
+        let session = URLSession(configuration: .default)
         let task = session.webSocketTask(with: url)
         self.webSocketTask = task
         task.resume()
 
-        // Kick off handshake + listen loop
-        receiveTask = Task {
-            await self.performHandshakeAndListen(token: token)
-        }
+        receive()
     }
 
     func disconnect() {
-        receiveTask?.cancel()
-        receiveTask = nil
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
-        state = .disconnected
     }
-}
 
-extension CasaHAWebSocketClient.ConnectionState {
-    static func == (lhs: CasaHAWebSocketClient.ConnectionState, rhs: CasaHAWebSocketClient.ConnectionState) -> Bool {
-        switch (lhs, rhs) {
-        case (.disconnected, .disconnected),
-             (.connecting, .connecting),
-             (.connected, .connected):
-            return true
-        case (.failed, .failed):
-            // Treat any failure as equivalent for UI/state-comparison purposes
-            return true
-        default:
-            return false
+    private func send(json: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: json),
+              let text = String(data: data, encoding: .utf8)
+        else {
+            print("WS: failed to encode JSON")
+            return
+        }
+
+        webSocketTask?.send(.string(text)) { error in
+            if let error = error {
+                print("WS send error:", error)
+            }
         }
     }
-}
 
-// MARK: - Private helpers
-private extension CasaHAWebSocketClient {
-    func performHandshakeAndListen(token: String) async {
-        guard let task = webSocketTask else { return }
+    private func receive() {
+        webSocketTask?.receive { [weak self] result in
+            guard let self else { return }
 
-        do {
-            // Wait for auth_required
-            if case let .string(text) = try await task.receive() {
-                if let type = try? jsonType(from: text), type == "auth_required" {
-                    // Send auth message
-                    let authJSON = "{\"type\":\"auth\",\"access_token\":\"\(token)\"}"
-                    try await task.send(.string(authJSON))
+            switch result {
+            case .failure(let error):
+                print("WS receive error:", error)
+            case .success(let message):
+                self.handle(message: message)
+                self.receive()   // keep listening
+            }
+        }
+    }
 
-                    // Expect auth_ok
-                    if case let .string(authReply) = try await task.receive(),
-                       let replyType = try? jsonType(from: authReply), replyType == "auth_ok" {
-                        await MainActor.run { self.state = .connected }
-                        // Start listening loop
-                        try await listenLoop(task: task)
-                        return
-                    }
+    private func handle(message: URLSessionWebSocketTask.Message) {
+        guard case let .string(text) = message,
+              let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return
+        }
+
+        let type = json["type"] as? String
+
+        switch type {
+        case "auth_required":
+            let auth: [String: Any] = [
+                "type": "auth",
+                "access_token": token
+            ]
+            send(json: auth)
+
+        case "auth_ok":
+            let subscribe: [String: Any] = [
+                "id": 1,
+                "type": "subscribe_events",
+                "event_type": "state_changed"
+            ]
+            send(json: subscribe)
+
+        case "event":
+            guard
+                let event = json["event"] as? [String: Any],
+                let data = event["data"] as? [String: Any],
+                let entityId = data["entity_id"] as? String,
+                let newState = data["new_state"] as? [String: Any],
+                let state = newState["state"] as? String
+            else { return }
+
+            let attrs = newState["attributes"] as? [String: Any]
+            let name = attrs?["friendly_name"] as? String
+
+            var brightnessPct: Int? = nil
+            if let b = attrs?["brightness"] as? Double {
+                brightnessPct = Int((b / 255.0 * 100.0).rounded())
+            } else if let bInt = attrs?["brightness"] as? Int {
+                brightnessPct = Int((Double(bInt) / 255.0 * 100.0).rounded())
+            }
+
+            var rgbTriple: (Double, Double, Double)? = nil
+            if let rgb = attrs?["rgb_color"] as? [Any], rgb.count == 3 {
+                func toDouble(_ any: Any) -> Double? {
+                    if let d = any as? Double { return d }
+                    if let i = any as? Int { return Double(i) }
+                    return nil
+                }
+                if let r = toDouble(rgb[0]), let g = toDouble(rgb[1]), let b = toDouble(rgb[2]) {
+                    rgbTriple = (r / 255.0, g / 255.0, b / 255.0)
                 }
             }
-            await MainActor.run { self.state = .failed(NSError(domain: "CasaHAWebSocketClient", code: -2, userInfo: [NSLocalizedDescriptionKey: "Auth handshake failed"])) }
-        } catch {
-            await MainActor.run { self.state = .failed(error) }
+
+            onStateChange?(entityId, state, name, brightnessPct, rgbTriple, attrs)
+
+        default:
+            break
         }
-    }
-
-    func listenLoop(task: URLSessionWebSocketTask) async throws {
-        // Subscribe to state_changed events so we get entity updates
-        let subscribe: [String: Any] = [
-            "id": 1,
-            "type": "subscribe_events",
-            "event_type": "state_changed"
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: subscribe, options: []),
-           let str = String(data: data, encoding: .utf8) {
-            try? await task.send(.string(str))
-        }
-
-        while true {
-            if Task.isCancelled { break }
-            let message = try await task.receive()
-            switch message {
-            case .string(let text):
-                handleEventText(text)
-            case .data:
-                // Not expected from HA for our simple flow
-                break
-            @unknown default:
-                break
-            }
-        }
-    }
-
-    func handleEventText(_ text: String) {
-        guard let handler = handler else { return }
-        // Parse minimal fields from HA state_changed event
-        guard let dict = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              let type = dict["type"] as? String, type == "event",
-              let event = dict["event"] as? [String: Any],
-              let data = event["data"] as? [String: Any],
-              let newState = data["new_state"] as? [String: Any],
-              let entityId = newState["entity_id"] as? String,
-              let state = newState["state"] as? String
-        else { return }
-
-        let attributes = (newState["attributes"] as? [String: Any]) ?? [:]
-        let friendlyName = attributes["friendly_name"] as? String
-
-        var brightnessPct: Int? = nil
-        if let bri = attributes["brightness"] as? NSNumber {
-            // HA reports 0-255; convert to 0-100
-            let pct = Int((bri.doubleValue / 255.0) * 100.0)
-            brightnessPct = max(0, min(100, pct))
-        }
-
-        var rgbTriple: (Int, Int, Int)? = nil
-        if let rgb = attributes["rgb_color"] as? [NSNumber], rgb.count == 3 {
-            rgbTriple = (rgb[0].intValue, rgb[1].intValue, rgb[2].intValue)
-        }
-
-        let capturedHandler = handler
-        DispatchQueue.main.async {
-            capturedHandler(entityId, state, friendlyName, brightnessPct, rgbTriple, attributes)
-        }
-    }
-
-    func jsonType(from text: String) throws -> String? {
-        let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
-        return obj?["type"] as? String
     }
 }
+
