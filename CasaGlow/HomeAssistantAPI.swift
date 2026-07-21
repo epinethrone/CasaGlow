@@ -84,6 +84,66 @@ final class HomeAssistantAPI {
         return http
     }
 
+    /// One entry from HA's logbook (`GET /api/logbook/<since>`) — a
+    /// human-readable record of a state change or event, independent of
+    /// the raw entity state stream this app otherwise runs on.
+    struct LogbookEntry: Sendable {
+        let when: Date
+        let name: String?
+        let message: String?
+        let entityId: String?
+        let state: String?
+    }
+
+    /// Entries for `entityIds` from `since` through now. HA's REST logbook
+    /// endpoint takes the start time in the URL path itself (ISO 8601) and
+    /// one optional `entity` query filter. Despite looking like an ordinary
+    /// list filter, HA does NOT accept comma-separated entity ids here: it
+    /// returns HTTP 200 with an empty array. Query each entity separately
+    /// and merge the results so the Activity sheet reflects real history.
+    /// Unlike every other call here, a non-2xx or unparsable response is
+    /// treated as "no entries" rather than thrown, since this backs a
+    /// non-critical history surface that shouldn't become a connection
+    /// error for the whole dashboard.
+    func fetchLogbook(since: Date, entityIds: [String]) async -> [LogbookEntry] {
+        guard !entityIds.isEmpty else { return [] }
+        let startFormatter = ISO8601DateFormatter()
+        let encodedEnd = startFormatter.string(from: Date())
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+            ?? startFormatter.string(from: Date())
+        let entryFormatter = ISO8601DateFormatter()
+        entryFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        var result: [LogbookEntry] = []
+        for entityId in entityIds {
+            var path = "/api/logbook/\(startFormatter.string(from: since))"
+            path += "?end_time=\(encodedEnd)&entity=\(entityId)"
+            guard let request = try? makeRequest(path: path),
+                  let (data, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                continue
+            }
+
+            result.append(contentsOf: array.compactMap { entry in
+                guard let whenString = entry["when"] as? String,
+                      let when = entryFormatter.date(from: whenString)
+                        ?? startFormatter.date(from: whenString) else {
+                    return nil
+                }
+                return LogbookEntry(
+                    when: when,
+                    name: entry["name"] as? String,
+                    message: entry["message"] as? String,
+                    entityId: entry["entity_id"] as? String,
+                    state: entry["state"] as? String
+                )
+            })
+        }
+        return result
+    }
+
     func fetchAllStates() async throws -> [[String: Any]] {
         let request = try makeRequest(path: "/api/states")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -95,5 +155,76 @@ final class HomeAssistantAPI {
 
         let json = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         return json ?? []
+    }
+    // Convenience to match ViewModel calls
+    //
+    // Returns whether the call actually changed anything, not just whether
+    // HTTP accepted it. Home Assistant's REST service-call endpoint
+    // returns 200 as long as the service was successfully DISPATCHED — an
+    // integration that declines the request internally (Alarmo rejecting
+    // a wrong `alarm_disarm` code, say) still gets a 200, it just reports
+    // back an EMPTY list of changed entity states instead of throwing.
+    // That empty-list case is the only signal available to tell "HA
+    // accepted this" apart from "HA silently declined it" for callers
+    // that need to know (the alarm keypad, specifically) — a response
+    // shape we can't parse is treated as success rather than failure, so
+    // an unexpected/future HA response format doesn't turn into false
+    // "wrong code" rejections for every other caller of this function.
+    @discardableResult
+    func callLightService(
+        entityId: String,
+        domain: String,
+        service: String,
+        data: [String: Any] = [:]
+    ) async throws -> Bool {
+        var payload = data
+        payload["entity_id"] = entityId
+
+        let request = try makeRequest(
+            path: "/api/services/\(domain)/\(service)",
+            method: "POST",
+            body: payload
+        )
+
+        let (responseData, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw HAError.nonHTTPResponse
+        }
+        if let changedStates = try? JSONSerialization.jsonObject(with: responseData) as? [[String: Any]] {
+            return !changedStates.isEmpty
+        }
+        return true
+    }
+
+    /// Home Assistant accepts an entity-id array for one service call. Group
+    /// controls use this rather than issuing one HTTP request per member, so
+    /// the lights respond as one accessory instead of rippling on in sequence.
+    @discardableResult
+    func callLightService(
+        entityIds: [String],
+        domain: String,
+        service: String,
+        data: [String: Any] = [:]
+    ) async throws -> Bool {
+        guard !entityIds.isEmpty else { return false }
+        var payload = data
+        payload["entity_id"] = entityIds
+
+        let request = try makeRequest(
+            path: "/api/services/\(domain)/\(service)",
+            method: "POST",
+            body: payload
+        )
+
+        let (responseData, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw HAError.nonHTTPResponse
+        }
+        if let changedStates = try? JSONSerialization.jsonObject(with: responseData) as? [[String: Any]] {
+            return !changedStates.isEmpty
+        }
+        return true
     }
 }
