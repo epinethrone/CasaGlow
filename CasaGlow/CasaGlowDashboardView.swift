@@ -1702,7 +1702,7 @@ struct CasaGlowDashboardView: View {
     @State private var colorEditorCommitted = false
     @State private var colorBrightnessUpdateTask: Task<Void, Never>?
     @State private var colorTemperatureUpdateTask: Task<Void, Never>?
-    @State private var showingAccessorySettings = false
+    @State private var accessorySettingsTarget: SmartAccessory?
     @State private var accessoryNameDraft = ""
     @State private var showingLightGrouping = false
     @State private var lightGroupNameDraft = ""
@@ -1876,6 +1876,9 @@ struct CasaGlowDashboardView: View {
     /// UserDefaults-persisted the same way `largeTiles`/`statusPillOrder`
     /// are rather than living on the model.
     @State private var excludedClimateSensorIDs: Set<String> = Self.loadStoredExcludedClimateSensorIDs()
+    /// Accessories excluded from the compact status summaries at the top
+    /// of Home. They remain visible and controllable everywhere else.
+    @State private var excludedFromSummaryAccessoryIDs: Set<String> = Self.loadStoredExcludedFromSummaryAccessoryIDs()
     /// Accessories with "Add to Home View" off in `accessorySettingsSheet`
     /// — hidden from the main dashboard grid entirely. CasaGlow has no
     /// separate Room-view surface for a hidden tile to fall back into
@@ -1890,6 +1893,7 @@ struct CasaGlowDashboardView: View {
     private static let pillOrderDefaultsKey = "CasaGlowStatusPillOrder"
     private static let largeTilesDefaultsKey = "CasaGlowLargeTileIDs"
     private static let excludedClimateSensorIDsDefaultsKey = "CasaGlowExcludedClimateSensorIDs"
+    private static let excludedFromSummaryAccessoryIDsDefaultsKey = "CasaGlowExcludedFromSummaryAccessoryIDs"
     private static let hiddenFromHomeAccessoryIDsDefaultsKey = "CasaGlowHiddenFromHomeAccessoryIDs"
     private static let favoriteAccessoryIDsDefaultsKey = "CasaGlowFavoriteAccessoryIDs"
 
@@ -2265,10 +2269,8 @@ struct CasaGlowDashboardView: View {
                 colorPickerSheet(for: accessory)
             }
         }
-        .sheet(isPresented: $showingAccessorySettings) {
-            if let accessory = selectedAccessory {
-                accessorySettingsSheet(for: accessory)
-            }
+        .sheet(item: $accessorySettingsTarget) { accessory in
+            accessorySettingsSheet(for: accessory)
         }
         .sheet(isPresented: $showingIssuesSheet) {
             issuesSheet
@@ -2394,6 +2396,9 @@ struct CasaGlowDashboardView: View {
         }
         .onChange(of: excludedClimateSensorIDs) { _, _ in
             persistExcludedClimateSensorIDs()
+        }
+        .onChange(of: excludedFromSummaryAccessoryIDs) { _, _ in
+            persistExcludedFromSummaryAccessoryIDs()
         }
         .onChange(of: hiddenFromHomeAccessoryIDs) { _, _ in
             persistHiddenFromHomeAccessoryIDs()
@@ -2573,15 +2578,60 @@ struct CasaGlowDashboardView: View {
     /// "Unavailable" was retired as a pill entirely — it's covered by the
     /// "•••" menu's own "N Issues" row / `issuesSheet` now, which doesn't
     /// cost a permanent slot in the row the way a pill does.
+    private var summaryAccessories: [SmartAccessory] {
+        model.zones
+            .flatMap(\.accessories)
+            .filter { !excludedFromSummaryAccessoryIDs.contains($0.id) }
+    }
+
+    private var summaryLightAccessories: [SmartAccessory] {
+        summaryAccessories.filter {
+            $0.kind == .light || $0.kind == .mediaLight
+        }
+    }
+
+    private var summaryLightsOnCount: Int {
+        summaryLightAccessories.reduce(into: 0) { count, accessory in
+            if model.state(for: accessory).state == "on" {
+                count += 1
+            }
+        }
+    }
+
+    private var summaryMediaPlayerAccessories: [SmartAccessory] {
+        summaryAccessories.filter { $0.kind == .mediaPlayer }
+    }
+
+    private var summaryMediaPlayersPlayingCount: Int {
+        summaryMediaPlayerAccessories.reduce(into: 0) { count, accessory in
+            if model.state(for: accessory).state == "playing" {
+                count += 1
+            }
+        }
+    }
+
+    private var summarySecurityAccessories: [SmartAccessory] {
+        summaryAccessories.filter { $0.kind == .security }
+    }
+
+    private var summaryClimateFans: [SmartAccessory] {
+        model.climateFans.filter {
+            !excludedFromSummaryAccessoryIDs.contains($0.id)
+        }
+    }
+
     private var availablePillKinds: [StatusPillKind] {
-        var kinds: [StatusPillKind] = [.lights]
+        var kinds: [StatusPillKind] = []
+        if !summaryLightAccessories.isEmpty {
+            kinds.append(.lights)
+        }
         if localClimatePillValue != nil {
             kinds.append(.climate)
         }
-        if !model.securityAccessories.isEmpty {
+        if !summarySecurityAccessories.isEmpty {
             kinds.append(.security)
         }
-        if !model.mediaPlayerAccessories.isEmpty {
+        if !summaryMediaPlayerAccessories.isEmpty {
             kinds.append(.speakersAndTVs)
         }
         return kinds
@@ -2669,7 +2719,7 @@ struct CasaGlowDashboardView: View {
         case .lights:
             statusPill(
                 title: "Lights",
-                value: model.lightsOnCount > 0 ? "\(model.lightsOnCount) On" : "All Off",
+                value: summaryLightsOnCount > 0 ? "\(summaryLightsOnCount) On" : "All Off",
                 isOpen: isOpen
             ) {
                 Image(systemName: "lightbulb.fill")
@@ -2766,7 +2816,9 @@ struct CasaGlowDashboardView: View {
     /// a media player than plain on/off, and what the reference itself
     /// shows ("1 Playing").
     private var speakersPillValue: String {
-        model.mediaPlayersPlayingCount > 0 ? "\(model.mediaPlayersPlayingCount) Playing" : "All Off"
+        summaryMediaPlayersPlayingCount > 0
+            ? "\(summaryMediaPlayersPlayingCount) Playing"
+            : "All Off"
     }
 
     /// The first security accessory's collapsed status ("Armed"/
@@ -2775,7 +2827,7 @@ struct CasaGlowDashboardView: View {
     /// case this app's own HA setup has, so unlike `lightsOnCount` this
     /// doesn't attempt to summarize more than one.
     private var securityPillValue: String {
-        guard let first = model.securityAccessories.first else { return "" }
+        guard let first = summarySecurityAccessories.first else { return "" }
         return alarmStatusLabel(model.state(for: first).alarmMode)
     }
 
@@ -2854,6 +2906,21 @@ struct CasaGlowDashboardView: View {
         )
     }
 
+    private static func loadStoredExcludedFromSummaryAccessoryIDs() -> Set<String> {
+        Set(
+            UserDefaults.standard.stringArray(
+                forKey: excludedFromSummaryAccessoryIDsDefaultsKey
+            ) ?? []
+        )
+    }
+
+    private func persistExcludedFromSummaryAccessoryIDs() {
+        UserDefaults.standard.set(
+            Array(excludedFromSummaryAccessoryIDs),
+            forKey: Self.excludedFromSummaryAccessoryIDsDefaultsKey
+        )
+    }
+
     private static func loadStoredHiddenFromHomeAccessoryIDs() -> Set<String> {
         Set(UserDefaults.standard.stringArray(forKey: hiddenFromHomeAccessoryIDsDefaultsKey) ?? [])
     }
@@ -2886,7 +2953,7 @@ struct CasaGlowDashboardView: View {
     private func climateStatusPill(isOpen: Bool) -> some View {
         HStack(spacing: 8) {
             MDIIcon(
-                iconSlug: model.climateFans.first?.symbol ?? "fan",
+                iconSlug: summaryClimateFans.first?.symbol ?? "fan",
                 size: 18,
                 fallbackSymbol: "fanblades.fill"
             )
@@ -3342,6 +3409,46 @@ struct CasaGlowDashboardView: View {
             }
         }
         .contentShape(.dragPreview, shape)
+        .contextMenu {
+            if !isEditingOverview {
+                Button {
+                    impact(.soft)
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isEditingOverview = true
+                    }
+                } label: {
+                    Label("Edit Home View", systemImage: "square.grid.2x2")
+                }
+
+                Divider()
+
+                Button {
+                    impact(.soft)
+                    setAccessoryInHomeView(accessory.id, isIncluded: false)
+                } label: {
+                    Label("Remove from Home View", systemImage: "minus.circle")
+                }
+
+                Button {
+                    impact(.soft)
+                    toggleAccessorySummaryInclusion(accessory.id)
+                } label: {
+                    Label(
+                        excludedFromSummaryAccessoryIDs.contains(accessory.id)
+                            ? "Include in Summaries"
+                            : "Exclude from Summaries",
+                        systemImage: "house"
+                    )
+                }
+
+                Button {
+                    impact(.soft)
+                    accessorySettingsTarget = accessory
+                } label: {
+                    Label("Accessory Settings", systemImage: "gearshape")
+                }
+            }
+        }
         .reorderDrag(enabled: isEditingOverview) {
             draggingAccessoryId = accessory.id
             return NSItemProvider(object: accessory.id as NSString)
@@ -3400,6 +3507,26 @@ struct CasaGlowDashboardView: View {
         .accessibilityAction(named: "Toggle") {
             guard !isUnavailable else { return }
             animateAndToggle(accessory)
+        }
+    }
+
+    private func setAccessoryInHomeView(
+        _ accessoryID: String,
+        isIncluded: Bool
+    ) {
+        if isIncluded {
+            hiddenFromHomeAccessoryIDs.remove(accessoryID)
+        } else {
+            hiddenFromHomeAccessoryIDs.insert(accessoryID)
+            favoriteAccessoryIDs.remove(accessoryID)
+        }
+    }
+
+    private func toggleAccessorySummaryInclusion(_ accessoryID: String) {
+        if excludedFromSummaryAccessoryIDs.contains(accessoryID) {
+            excludedFromSummaryAccessoryIDs.remove(accessoryID)
+        } else {
+            excludedFromSummaryAccessoryIDs.insert(accessoryID)
         }
     }
 
@@ -3736,7 +3863,7 @@ struct CasaGlowDashboardView: View {
             dimmerOverscroll = 0
             selectedColorPreset = nil
             showingColorPicker = false
-            showingAccessorySettings = false
+            accessorySettingsTarget = nil
             morphProgress = 0
             // Opening a new detail supersedes ANY tile still mid-close, not
             // just a reopen of the same one — otherwise the previous tile's
@@ -4684,7 +4811,22 @@ struct CasaGlowDashboardView: View {
     /// humidity, then fan), just built from the exclusion-aware locals
     /// instead of the model's unfiltered aggregate.
     private var localClimatePillValue: String? {
-        localTemperatureRangeText ?? localHumidityRangeText ?? model.fanSummaryText
+        localTemperatureRangeText ?? localHumidityRangeText ?? localFanSummaryText
+    }
+
+    private var localFanSummaryText: String? {
+        guard !summaryClimateFans.isEmpty else { return nil }
+        let onCount = summaryClimateFans.filter {
+            model.state(for: $0).state == "on"
+        }.count
+        guard summaryClimateFans.count > 1 else {
+            return onCount > 0 ? "On" : "Off"
+        }
+        return "\(onCount) on"
+    }
+
+    private var localFanSummaryTitle: String {
+        summaryClimateFans.count == 1 ? "Fan" : "Fans"
     }
 
     private var climateSensorItems: [ClimateSensorItem] {
@@ -4719,8 +4861,16 @@ struct CasaGlowDashboardView: View {
                 kind: .humidity
             ))
         }
-        if let text = model.fanSummaryText {
-            items.append(ClimateSensorItem(id: "fan", symbol: "fanblades.fill", title: model.fanSummaryTitle, value: text, isDial: false))
+        if let text = localFanSummaryText {
+            items.append(
+                ClimateSensorItem(
+                    id: "fan",
+                    symbol: "fanblades.fill",
+                    title: localFanSummaryTitle,
+                    value: text,
+                    isDial: false
+                )
+            )
         }
         return items
     }
@@ -7666,7 +7816,7 @@ struct CasaGlowDashboardView: View {
     ) -> some View {
         Button {
             impact(.soft)
-            showingAccessorySettings = true
+            accessorySettingsTarget = selectedAccessory
         } label: {
             Image(systemName: "gearshape.fill")
                 .font(.system(size: 21, weight: .semibold))
@@ -7936,7 +8086,10 @@ struct CasaGlowDashboardView: View {
                                 get: { isInHomeView },
                                 set: { newValue in
                                     if newValue {
-                                        hiddenFromHomeAccessoryIDs.remove(live.id)
+                                        setAccessoryInHomeView(
+                                            live.id,
+                                            isIncluded: true
+                                        )
                                     } else {
                                         // The state change alone already
                                         // updates the dashboard grid
@@ -7951,8 +8104,11 @@ struct CasaGlowDashboardView: View {
                                         // already gone — no manual
                                         // backing-out through two screens
                                         // to actually see it take effect.
-                                        hiddenFromHomeAccessoryIDs.insert(live.id)
-                                        showingAccessorySettings = false
+                                        setAccessoryInHomeView(
+                                            live.id,
+                                            isIncluded: false
+                                        )
+                                        accessorySettingsTarget = nil
                                         closeDetail()
                                     }
                                 }
@@ -8036,7 +8192,7 @@ struct CasaGlowDashboardView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
                         commitAccessoryRename(live.id)
-                        showingAccessorySettings = false
+                        accessorySettingsTarget = nil
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 13, weight: .bold))
@@ -8379,7 +8535,7 @@ struct CasaGlowDashboardView: View {
         if !favoriteAccessoryIDs.isDisjoint(with: selected) { favoriteAccessoryIDs.insert(group.id) }
 
         showingLightGrouping = false
-        showingAccessorySettings = false
+        accessorySettingsTarget = nil
         closeDetail()
     }
 
@@ -8400,7 +8556,7 @@ struct CasaGlowDashboardView: View {
         // The settings sheet's shared onDisappear rename hook must not try
         // to send the now-dissolved synthetic group id to HA.
         accessoryNameDraft = ""
-        showingAccessorySettings = false
+        accessorySettingsTarget = nil
         closeDetail()
     }
 
@@ -8420,7 +8576,7 @@ struct CasaGlowDashboardView: View {
                 Task {
                     await model.removeAccessory(accessory.id)
                 }
-                showingAccessorySettings = false
+                accessorySettingsTarget = nil
                 closeDetail()
             } label: {
                 Text("Remove")
