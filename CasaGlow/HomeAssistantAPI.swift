@@ -1,9 +1,21 @@
 import Foundation
 import SwiftUI
 
-enum HAError: Error {
+enum HAError: Error, LocalizedError {
     case invalidURL(String)
     case nonHTTPResponse
+    case requestFailed(statusCode: Int, message: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL:
+            return "The Home Assistant address is invalid."
+        case .nonHTTPResponse:
+            return "Home Assistant returned an unreadable response."
+        case .requestFailed(_, let message):
+            return message
+        }
+    }
 }
 
 final class HomeAssistantAPI {
@@ -156,6 +168,86 @@ final class HomeAssistantAPI {
         let json = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         return json ?? []
     }
+
+    // MARK: - Automation authoring
+
+    /// The same configuration endpoint used by Home Assistant's own
+    /// automation editor. Keeping CasaGlow on this API means automations
+    /// authored here remain ordinary Home Assistant automations.
+    func fetchAutomationConfiguration(id: String) async throws -> [String: Any] {
+        let request = try makeRequest(
+            path: "/api/config/automation/config/\(encodedPathComponent(id))"
+        )
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response: response, data: data)
+
+        guard let configuration = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw HAError.nonHTTPResponse
+        }
+        return configuration
+    }
+
+    func saveAutomationConfiguration(
+        id: String,
+        configuration: [String: Any]
+    ) async throws {
+        let request = try makeRequest(
+            path: "/api/config/automation/config/\(encodedPathComponent(id))",
+            method: "POST",
+            body: configuration
+        )
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response: response, data: data)
+    }
+
+    func deleteAutomationConfiguration(id: String) async throws {
+        let request = try makeRequest(
+            path: "/api/config/automation/config/\(encodedPathComponent(id))",
+            method: "DELETE"
+        )
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response: response, data: data)
+    }
+
+    /// Service metadata powers the native action picker. The response is
+    /// intentionally returned losslessly because integrations can add fields
+    /// CasaGlow has never seen before.
+    func fetchServiceDescriptions() async throws -> [[String: Any]] {
+        let request = try makeRequest(path: "/api/services")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response: response, data: data)
+
+        guard let services = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw HAError.nonHTTPResponse
+        }
+        return services
+    }
+
+    private func encodedPathComponent(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+    }
+
+    private func validate(response: URLResponse, data: Data) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw HAError.nonHTTPResponse
+        }
+        guard !(200..<300).contains(http.statusCode) else { return }
+
+        let fallback = "Home Assistant rejected this request."
+        let message: String
+        if
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let bodyMessage = object["message"] as? String ?? object["error"] as? String
+        {
+            message = bodyMessage
+        } else if let plainText = String(data: data, encoding: .utf8), !plainText.isEmpty {
+            message = plainText
+        } else {
+            message = fallback
+        }
+        throw HAError.requestFailed(statusCode: http.statusCode, message: message)
+    }
+
     // Convenience to match ViewModel calls
     //
     // Returns whether the call actually changed anything, not just whether
