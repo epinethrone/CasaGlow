@@ -1,0 +1,48 @@
+name: Xcode Analyze
+
+on:
+  pull_request:
+    paths:
+      - "CasaGlow/**"
+      - "CasaGlow.xcodeproj/**"
+      - ".github/workflows/xcode-analyze.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xcode-analyze-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze CasaGlow
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Create CI configuration
+        run: |
+          sed 's/enum CasaSecretsExample/enum CasaSecrets/' \
+            CasaGlow/CasaSecrets.example.swift \
+            > CasaGlow/CasaSecrets.swift
+
+      - name: Run Xcode static analysis
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project CasaGlow.xcodeproj \
+            -scheme CasaGlow \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/CasaGlowAnalyzeData" \
+            CODE_SIGNING_ALLOWED=NO \
+            analyze
